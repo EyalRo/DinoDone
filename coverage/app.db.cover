@@ -1,0 +1,304 @@
+    1: """SQLite persistence and board logic for Dino Done."""
+       
+    1: from __future__ import annotations
+       
+    1: import os
+    1: import random
+    1: import sqlite3
+    1: from datetime import datetime, timezone, timedelta
+    1: from typing import TypedDict
+       
+    1: from app import seed_data
+       
+    1: DEFAULT_DISPLAY_FROM = "1970-01-01T00:00:00Z"
+       
+       
+    2: class ChoreVariant(TypedDict):
+    1:     id: int
+    1:     icon_path: str
+       
+       
+    2: class ChoreEntry(TypedDict):
+    1:     id: int
+    1:     name: str
+    1:     variants: list[ChoreVariant]
+       
+       
+    1: def utc_now() -> str:
+   77:     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+       
+       
+    1: def utc_now_offset(seconds: int) -> str:
+    1:     return (
+    3:         (datetime.now(timezone.utc) + timedelta(seconds=seconds))
+    1:         .replace(microsecond=0)
+               .isoformat()
+    1:         .replace("+00:00", "Z")
+           )
+       
+       
+    1: def connect(db_path: str) -> sqlite3.Connection:
+   31:     conn = sqlite3.connect(db_path)
+   31:     conn.row_factory = sqlite3.Row
+   31:     return conn
+       
+       
+    1: def init_db(conn: sqlite3.Connection) -> None:
+    9:     cur = conn.cursor()
+   18:     cur.executescript(
+    9:         """
+               CREATE TABLE IF NOT EXISTS actors (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   name TEXT UNIQUE NOT NULL,
+                   icon_path TEXT NOT NULL
+               );
+               CREATE TABLE IF NOT EXISTS chores (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   name TEXT UNIQUE NOT NULL
+               );
+               CREATE TABLE IF NOT EXISTS chore_variants (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   chore_id INTEGER NOT NULL,
+                   icon_path TEXT NOT NULL,
+                   FOREIGN KEY(chore_id) REFERENCES chores(id)
+               );
+               CREATE TABLE IF NOT EXISTS chore_copies (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   chore_id INTEGER NOT NULL,
+                   icon_path TEXT NOT NULL,
+                   rotation_deg INTEGER NOT NULL,
+                   actor_id INTEGER,
+                   created_at TEXT NOT NULL,
+                   last_moved_at TEXT NOT NULL,
+                   archived INTEGER NOT NULL DEFAULT 0,
+                   FOREIGN KEY(chore_id) REFERENCES chores(id),
+                   FOREIGN KEY(actor_id) REFERENCES actors(id)
+               );
+               CREATE TABLE IF NOT EXISTS history (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   timestamp TEXT NOT NULL,
+                   copy_id INTEGER NOT NULL,
+                   from_actor_id INTEGER,
+                   to_actor_id INTEGER,
+                   action TEXT NOT NULL,
+                   FOREIGN KEY(copy_id) REFERENCES chore_copies(id)
+               );
+               CREATE TABLE IF NOT EXISTS settings (
+                   key TEXT PRIMARY KEY,
+                   value TEXT NOT NULL
+               );
+               """
+           )
+    9:     conn.commit()
+       
+       
+    1: def ensure_settings(conn: sqlite3.Connection) -> None:
+    9:     cur = conn.cursor()
+    9:     cur.execute("SELECT value FROM settings WHERE key = ?", ("display_from",))
+    9:     if cur.fetchone() is None:
+   18:         cur.execute(
+    9:             "INSERT INTO settings (key, value) VALUES (?, ?)",
+    9:             ("display_from", DEFAULT_DISPLAY_FROM),
+               )
+    9:     conn.commit()
+       
+       
+    1: def ensure_seed_data(conn: sqlite3.Connection, rng: random.Random) -> None:
+    9:     cur = conn.cursor()
+    9:     cur.execute("SELECT COUNT(*) AS count FROM actors")
+    9:     if cur.fetchone()["count"] == 0:
+   27:         for actor in seed_data.ACTORS:
+   36:             cur.execute(
+   18:                 "INSERT INTO actors (name, icon_path) VALUES (?, ?)",
+   18:                 (actor, seed_data.actor_icon_path(actor)),
+                   )
+       
+    9:     cur.execute("SELECT COUNT(*) AS count FROM chores")
+    9:     if cur.fetchone()["count"] == 0:
+   72:         for chore in seed_data.CHORES:
+  126:             cur.execute(
+   63:                 "INSERT INTO chores (name) VALUES (?)",
+   63:                 (chore,),
+                   )
+       
+    9:     cur.execute("SELECT COUNT(*) AS count FROM chore_variants")
+    9:     if cur.fetchone()["count"] == 0:
+    9:         cur.execute("SELECT id, name FROM chores")
+   72:         for row in cur.fetchall():
+   63:             paths = seed_data.chore_variant_paths(row["name"], variants=3)
+  252:             for path in paths:
+  378:                 cur.execute(
+  189:                     "INSERT INTO chore_variants (chore_id, icon_path) VALUES (?, ?)",
+  189:                     (row["id"], path),
+                       )
+       
+    9:     cur.execute("SELECT COUNT(*) AS count FROM chore_copies")
+    9:     if cur.fetchone()["count"] == 0:
+    9:         spawn_pool_copies(conn, rng)
+       
+    9:     conn.commit()
+       
+       
+    1: def spawn_pool_copies(conn: sqlite3.Connection, rng: random.Random) -> None:
+   10:     cur = conn.cursor()
+   10:     cur.execute("SELECT id, name FROM chores")
+   10:     chores = cur.fetchall()
+   80:     for chore in chores:
+  140:         cur.execute(
+   70:             "SELECT icon_path FROM chore_variants WHERE chore_id = ?",
+   70:             (chore["id"],),
+               )
+  350:         variants = [row["icon_path"] for row in cur.fetchall()]
+   70:         if not variants:
+>>>>>>             continue
+   70:         icon_path = rng.choice(variants)
+   70:         rotation = rng.randint(-45, 45)
+   70:         now = utc_now()
+  140:         cur.execute(
+   70:             """
+                   INSERT INTO chore_copies
+                       (chore_id, icon_path, rotation_deg, actor_id, created_at, last_moved_at, archived)
+                   VALUES (?, ?, ?, ?, ?, ?, 0)
+                   """,
+   70:             (chore["id"], icon_path, rotation, None, now, now),
+               )
+   10:     conn.commit()
+       
+       
+    1: def init_database(db_path: str, rng: random.Random) -> None:
+    9:     os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    9:     conn = connect(db_path)
+    9:     try:
+    9:         init_db(conn)
+    9:         ensure_settings(conn)
+    9:         ensure_seed_data(conn, rng)
+           finally:
+    9:         conn.close()
+       
+       
+    1: def get_display_from(conn: sqlite3.Connection) -> str:
+    3:     cur = conn.cursor()
+    3:     cur.execute("SELECT value FROM settings WHERE key = ?", ("display_from",))
+    3:     row = cur.fetchone()
+    3:     return row["value"] if row else DEFAULT_DISPLAY_FROM
+       
+       
+    1: def set_display_from(conn: sqlite3.Connection, value: str | None) -> str:
+    1:     display_from = value or DEFAULT_DISPLAY_FROM
+    1:     cur = conn.cursor()
+    2:     cur.execute(
+    1:         "INSERT INTO settings (key, value) VALUES (?, ?) "
+               "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    1:         ("display_from", display_from),
+           )
+    1:     conn.commit()
+    1:     return display_from
+       
+       
+    1: def clear_board(conn: sqlite3.Connection) -> str:
+           # Push the display-from ahead of any current timestamps to hide the board.
+    1:     return set_display_from(conn, utc_now_offset(1))
+       
+       
+    1: def refresh_pool(conn: sqlite3.Connection, rng: random.Random) -> None:
+    1:     cur = conn.cursor()
+    2:     cur.execute(
+    1:         "UPDATE chore_copies SET archived = 1 WHERE actor_id IS NULL AND archived = 0"
+           )
+    1:     conn.commit()
+    1:     spawn_pool_copies(conn, rng)
+       
+       
+    1: def move_copy(conn: sqlite3.Connection, copy_id: int, actor_id: int | None) -> None:
+    4:     cur = conn.cursor()
+    8:     cur.execute(
+    4:         "SELECT actor_id FROM chore_copies WHERE id = ?",
+    4:         (copy_id,),
+           )
+    4:     row = cur.fetchone()
+    4:     if row is None:
+>>>>>>         raise ValueError("Copy not found")
+    4:     from_actor_id = row["actor_id"]
+    4:     now = utc_now()
+    8:     cur.execute(
+    4:         "UPDATE chore_copies SET actor_id = ?, last_moved_at = ? WHERE id = ?",
+    4:         (actor_id, now, copy_id),
+           )
+    8:     cur.execute(
+    4:         "INSERT INTO history (timestamp, copy_id, from_actor_id, to_actor_id, action) "
+               "VALUES (?, ?, ?, ?, ?)",
+    4:         (now, copy_id, from_actor_id, actor_id, "move"),
+           )
+    4:     conn.commit()
+       
+       
+    1: def get_board(conn: sqlite3.Connection) -> dict:
+    3:     display_from = get_display_from(conn)
+    3:     cur = conn.cursor()
+    3:     cur.execute("SELECT id, name, icon_path FROM actors ORDER BY id")
+   12:     actors = [dict(row) for row in cur.fetchall()]
+       
+    6:     cur.execute(
+    3:         """
+               SELECT chore_copies.id, chore_copies.icon_path, chore_copies.rotation_deg,
+                      chore_copies.actor_id, chore_copies.last_moved_at,
+                      chores.name AS chore_name
+               FROM chore_copies
+               JOIN chores ON chores.id = chore_copies.chore_id
+               WHERE chore_copies.archived = 0
+                 AND chore_copies.last_moved_at >= ?
+               ORDER BY chore_copies.id
+               """,
+    3:         (display_from,),
+           )
+   20:     copies = [dict(row) for row in cur.fetchall()]
+       
+    3:     pool = []
+   12:     by_actor = {actor["id"]: [] for actor in actors}
+       
+   17:     for copy in copies:
+   14:         item = {
+   14:             "id": copy["id"],
+   14:             "chore": copy["chore_name"],
+   14:             "icon_path": copy["icon_path"],
+   14:             "rotation": copy["rotation_deg"],
+   14:             "last_moved_at": copy["last_moved_at"],
+   14:             "actor_id": copy["actor_id"],
+               }
+   14:         if copy["actor_id"] is None:
+   14:             pool.append(item)
+               else:
+>>>>>>             by_actor.setdefault(copy["actor_id"], []).append(item)
+       
+    3:     return {
+    3:         "actors": actors,
+    3:         "pool": pool,
+    3:         "by_actor": by_actor,
+    3:         "display_from": display_from,
+    3:         "generated_at": utc_now(),
+           }
+       
+       
+    1: def get_chores(conn: sqlite3.Connection) -> list[ChoreEntry]:
+    1:     cur = conn.cursor()
+    2:     cur.execute(
+    1:         """
+               SELECT chores.id AS chore_id, chores.name AS chore_name,
+                      chore_variants.id AS variant_id, chore_variants.icon_path AS icon_path
+               FROM chores
+               LEFT JOIN chore_variants ON chore_variants.chore_id = chores.id
+               ORDER BY chores.name, chore_variants.id
+               """
+           )
+    1:     chores = {}
+   22:     for row in cur.fetchall():
+   21:         chore_id = row["chore_id"]
+   42:         chore = chores.setdefault(
+   21:             chore_id,
+   21:             {"id": chore_id, "name": row["chore_name"], "variants": []},
+               )
+   21:         if row["variant_id"] is not None:
+   42:             chore["variants"].append(
+   21:                 {"id": row["variant_id"], "icon_path": row["icon_path"]}
+                   )
+    1:     return list(chores.values())

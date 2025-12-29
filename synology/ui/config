@@ -1,0 +1,23 @@
+{
+  "app.js": {
+    "SYNO.PKG.DinoDone.Instance": {
+      "type": "app",
+      "title": "Dino Done",
+      "desc": "app:description",
+      "icon": "images/DinoDone_{0}.png",
+      "texts": "texts",
+      "allowMultiInstance": false,
+      "appWindow": "SYNO.PKG.DinoDone.MainWindow",
+      "depend": [
+        "SYNO.PKG.DinoDone.MainWindow"
+      ]
+    },
+    "SYNO.PKG.DinoDone.MainWindow": {
+      "type": "lib",
+      "title": "Dino Done",
+      "icon": "images/DinoDone_{0}.png",
+      "texts": "texts",
+      "depend": []
+    }
+  }
+}

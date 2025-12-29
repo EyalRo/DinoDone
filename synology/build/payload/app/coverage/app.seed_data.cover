@@ -1,0 +1,35 @@
+    1: """Seed data and helpers for Dino Done."""
+       
+    1: from __future__ import annotations
+       
+    1: import re
+       
+    1: ACTORS = [
+    1:     "Shmool",
+    1:     "Rahul",
+       ]
+       
+    1: CHORES = [
+    1:     "Walking the dog",
+    1:     "Filling up the dishwasher",
+    1:     "Clearing the dishwasher",
+    1:     "Doing laundry",
+    1:     "Folding laundry",
+    1:     "Cooking and prepping",
+    1:     "Shopping",
+       ]
+       
+       
+    1: def slugify(value: str) -> str:
+  125:     value = value.strip().lower()
+  125:     value = re.sub(r"[^a-z0-9]+", "-", value)
+  125:     return value.strip("-")
+       
+       
+    1: def actor_icon_path(name: str) -> str:
+   20:     return f"/assets/actors/{slugify(name)}.png"
+       
+       
+    1: def chore_variant_paths(name: str, variants: int = 3) -> list[str]:
+   77:     slug = slugify(name)
+  385:     return [f"/assets/chores/{slug}_{idx + 1}.png" for idx in range(variants)]
